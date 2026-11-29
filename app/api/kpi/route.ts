@@ -12,8 +12,8 @@
  * (restrictKpiTree), then — for a user limited to one KPI person — that
  * person's cards only (restrictKpiTreeToPerson). The response's `person` names
  * that person ({ odooUserId, name }), or is null for a user who sees all KPIs.
- * Company-wide figures go to the owner and Admin only: any other "All KPIs"
- * user gets the company level emptied and `companyHidden: true` (see forUser).
+ * Company-wide figures go to the owner, Admin, and "All KPIs" users with every
+ * branch: any other "All KPIs" user gets the company level emptied and `companyHidden: true` (see forUser).
  *
  * `leaderboard` (kpiLeaderboard) is the one part every KPI user gets whole: the
  * top six of every KPI branch, name and overall score only. It is built from
@@ -80,8 +80,8 @@ function recentHistory(all: Record<string, KpiWeekSummary> | undefined, weekStar
  * summaries hold only company and branch figures — no per-person series — so
  * such a user gets no history at all rather than other people's numbers.
  *
- * Company-wide figures are the owner's and Admin's only (seesCompanyKpis). Any
- * other user on "All KPIs" gets the branches and people of their branches and
+ * Company-wide figures are the owner's, Admin's, and those of an "All KPIs" user
+ * with every branch (seesCompanyKpis || access.all). Any other user on "All KPIs" gets the branches and people of their branches and
  * NO company level: not the network figure and not one rebuilt from their
  * branches. Their tree always takes the restricted path (restrictKpiTree), even
  * when they may see every branch, because that path is what narrows the
@@ -104,7 +104,7 @@ function forUser(
     const shown = access.all ? tree : restrictKpiTree(tree, access, config);
     return { tree: restrictKpiTreeToPerson(shown, personId, config), history: [], companyHidden: false };
   }
-  // Owner and Admin: the whole tree (they always see every branch).
+  // Owner, Admin, or an all-branch "All KPIs" user: the whole tree.
   if (companyVisible) {
     if (access.all) return { tree, history, companyHidden: false };
     const shown = restrictKpiTree(tree, access, config);
@@ -185,8 +185,11 @@ export async function GET(req: NextRequest) {
   const access = branchAccessOf(user);
   // Null for the owner, Admin and anyone on "All KPIs".
   const personId = effectiveKpiPerson(user);
-  // Company-wide figures: the owner and Admin only.
-  const companyVisible = seesCompanyKpis(user);
+  // Company-wide figures: the owner, Admin, and anyone on "All KPIs" with every
+  // branch ticked — the company total is just all branches combined, so it
+  // reveals nothing they can't already see. (A one-person user never reaches the
+  // company branch of forUser: personId is checked first.)
+  const companyVisible = seesCompanyKpis(user) || access.all;
   // No branch, nothing to show: refuse before the expensive compute.
   if (!access.all && access.branches.length === 0) {
     return NextResponse.json({ error: NO_BRANCH_ACCESS_MESSAGE }, { status: 403 });
