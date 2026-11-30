@@ -2678,6 +2678,19 @@ export async function computeKpiEvaluations(
 
           // Only orders still short of parts are in scope — the rest never needed
           // an RFQ, so holding them to one measures nothing.
+          //
+          // `is_parts_available` alone is not enough: it is also false on a
+          // labour-only job, which has nothing to order and so can never raise
+          // an RFQ. The parts-lines relation is read alongside it and an order
+          // with no lines is left unjudged below. If the relation cannot be
+          // found, nothing is excluded — the old scope — and a note says so.
+          const partsRel = await resolvePartsFields(meta);
+          const lineField = partsRel?.lineField;
+          if (!partsRel) {
+            notes.push('RFQ after approval (KPI 18) could not find the parts-lines relation on repair.order, so labour-only jobs could not be excluded — a job with nothing to order may be counted as a missed RFQ.');
+          }
+          const roFields = ['name', 'create_uid', 'company_id', 'create_date', 'sale_order_id', 'fleet_id'];
+          if (lineField) roFields.push(lineField);
           const ros: Rec[] = [];
           for (let i = 0; i < soIds.length; i += 2000) {
             try {
@@ -2686,7 +2699,7 @@ export async function computeKpiEvaluations(
                 ['is_parts_available', '=', false],
                 ['company_id', 'in', kpiIds],
                 ...notHist,
-              ]], { fields: ['name', 'create_uid', 'company_id', 'create_date', 'sale_order_id', 'fleet_id'], limit: 0 })) as Rec[]);
+              ]], { fields: roFields, limit: 0 })) as Rec[]);
             } catch { /* a failed chunk leaves its orders unjudged rather than failing the KPI */ }
           }
 
@@ -2703,6 +2716,11 @@ export async function computeKpiEvaluations(
           // rather than in the domain purely so the rows it removes can be
           // counted and disclosed below.
           let offScopeRfqs = 0;
+          // Per branch, how many of these in-scope RFQs each user raised, and
+          // the name Odoo gives each raiser. Used only to choose ONE parts
+          // person when a branch has several KPI 18 owners (see below).
+          const rfqRaisedByBranch: Partial<Record<Branch, Map<number, number>>> = {};
+          const rfqRaiserNames = new Map<number, string>();
           for (let i = 0; i < fleetIds.length; i += 2000) {
             try {
               const pos = (await call('purchase.order', 'search_read', [[
@@ -2716,6 +2734,12 @@ export async function computeKpiEvaluations(
                 const u = m2o(po.create_uid);
                 if (fleet != null && t != null) {
                   (rfqTimes[fleet] ??= []).push({ t, by: u ? { id: u[0], name: u[1] } : null });
+                  const poBranch = idToBranch[cid];
+                  if (u && poBranch) {
+                    const counts = (rfqRaisedByBranch[poBranch] ??= new Map<number, number>());
+                    counts.set(u[0], (counts.get(u[0]) ?? 0) + 1);
+                    rfqRaiserNames.set(u[0], u[1]);
+                  }
                 }
               }
             } catch { /* this chunk's vehicles simply have no RFQ times */ }
@@ -2736,14 +2760,49 @@ export async function computeKpiEvaluations(
           // supersedes it, with no label and nobody to arbitrate.
           //
           // When the RFQ is the thing MISSING there is no purchase order and so
-          // no raiser: that verdict is charged to whoever opened the repair
-          // order, per the owner's rule. So is one whose RFQ carries no
-          // readable creator.
-          let noVehicle = 0, unraised = 0;
+          // no raiser. Raising the RFQ is the parts person's job, not the
+          // advisor's, so that verdict is charged to the branch's parts person:
+          // an owner of KPI 18 in the repair order's branch, which the ownership
+          // refresh derives from who Odoo shows raising RFQs there. A mistake is
+          // charged to exactly ONE person, so with several owners the one who
+          // raised the most of the in-scope RFQs read above in that branch is
+          // taken, ties and no counts going to the lowest user id so the choice
+          // is stable. A branch with no KPI 18 owner names nobody: the miss
+          // counts for the branch only and a note says so. A hit whose RFQ
+          // carries no readable creator still falls back to whoever opened the
+          // repair order.
+          //
+          // A repair order with no parts lines is a labour-only job — nothing to
+          // order, so no RFQ was ever due — and is not judged at all.
+          const rosterEntries = config.saRoster ?? [];
+          const partsPersonCache = new Map<Branch, Performer | null>();
+          const partsPersonFor = (branch: Branch): Performer | null => {
+            if (partsPersonCache.has(branch)) return partsPersonCache.get(branch) ?? null;
+            const owners = ownersFor(config, branch, 18);
+            const counts = rfqRaisedByBranch[branch];
+            const pick = owners.length
+              ? [...owners].sort((a, b) => (counts?.get(b) ?? 0) - (counts?.get(a) ?? 0) || a - b)[0]
+              : null;
+            const who = pick == null ? null : {
+              id: pick,
+              name: rfqRaiserNames.get(pick)
+                ?? rosterEntries.find((e) => e.odooUserId === pick)?.name
+                ?? `User ${pick}`,
+            };
+            partsPersonCache.set(branch, who);
+            return who;
+          };
+          let noVehicle = 0, unraised = 0, noParts = 0, noPartsPerson = 0;
+          const noPartsPersonBranches = new Set<Branch>();
           for (const r of ros) {
             const soId = m2o(r.sale_order_id)?.[0];
             const approved = soId != null ? approvedAt[soId] : undefined;
             if (approved == null) continue;
+            // Labour-only: no parts lines, so no RFQ could ever be due.
+            if (lineField) {
+              const lines = r[lineField];
+              if (!Array.isArray(lines) || lines.length === 0) { noParts++; continue; }
+            }
             const fleet = m2o(r.fleet_id)?.[0];
             // The vehicle is the only link back to a purchase order, so without
             // one an RFQ is unobservable rather than missing — judging it would
@@ -2760,11 +2819,39 @@ export async function computeKpiEvaluations(
               .sort((a, b) => a.t - b.t);
             const ref = (r.name as string) || '';
             if (qualifying.length) push(18, r, true, ref, qualifying[0].by ?? roOpener(r));
-            else if (now - approved > limitMs) { unraised++; push(18, r, false, ref, roOpener(r)); }
+            else if (now - approved > limitMs) {
+              unraised++;
+              const cid = m2o(r.company_id)?.[0];
+              const branch = cid != null ? idToBranch[cid] : undefined;
+              const partsPerson = branch ? partsPersonFor(branch) : null;
+              if (branch && !partsPerson) {
+                // Branch-only by intent, not a failure to read anyone: keep it
+                // out of the roll-up's "could not be charged to anyone — even
+                // the repair order's creator could not be read" count, which
+                // would misdescribe it. Only a verdict record() actually kept
+                // (not one cut by the KPI start date) moves that count, so the
+                // before/after difference is exactly this verdict.
+                const before = unattributed.get(18) ?? 0;
+                push(18, r, false, ref, null);
+                if ((unattributed.get(18) ?? 0) > before) {
+                  if (before) unattributed.set(18, before); else unattributed.delete(18);
+                  noPartsPerson++;
+                  noPartsPersonBranches.add(branch);
+                }
+              } else {
+                push(18, r, false, ref, partsPerson);
+              }
+            }
             // still inside the window with no RFQ yet → not judged
           }
           if (unraised) {
-            notes.push(`RFQ after approval found no RFQ at all on ${unraised} approved job${unraised === 1 ? '' : 's'} past the limit. With no purchase order there is no raiser, so ${unraised === 1 ? 'that verdict is' : 'those verdicts are'} charged to whoever opened the repair order. This KPI no longer reads the nominated RFQ coordinator at all; the raiser is derived from Odoo.`);
+            notes.push(`RFQ after approval found no RFQ at all on ${unraised} approved job${unraised === 1 ? '' : 's'} past the limit. With no purchase order there is no raiser, so ${unraised === 1 ? 'that verdict is' : 'those verdicts are'} charged to the branch's parts person — the person Odoo shows raising RFQs in that branch — not to whoever opened the repair order. This KPI no longer reads the nominated RFQ coordinator at all; the raiser is derived from Odoo.`);
+          }
+          if (noPartsPerson) {
+            notes.push(`${noPartsPerson} missed RFQ${noPartsPerson === 1 ? '' : 's'} in ${[...noPartsPersonBranches].join(', ')} had no parts person derived from Odoo, so ${noPartsPerson === 1 ? 'it counts' : 'they count'} for the branch only. Run 'Refresh ownership now' in Admin.`);
+          }
+          if (noParts) {
+            notes.push(`RFQ after approval skipped ${noParts} approved repair order${noParts === 1 ? '' : 's'} with no parts lines — a job with nothing to order needs no RFQ.`);
           }
           if (noVehicle) {
             notes.push(`RFQ after approval ignored ${noVehicle} repair order${noVehicle === 1 ? '' : 's'} with no vehicle set — the purchase order link runs through the vehicle, so an RFQ could not be seen either way.`);
@@ -3601,7 +3688,7 @@ export async function computeKpiEvaluations(
     5: 'Checks whether the RO carries a tag now — not when the tag was added. Odoo records no timestamp of its own for a tag here, so one added late still reads as present. ROs younger than the limit are left out of the count, so the figure covers only ROs that have had their full window.',
     8: 'A straight yes/no: does the RO carry a CAR-IN or CAR-OUT tag showing whether the vehicle is on site. No time limit of its own applies, but ROs younger than the Tag on creation limit are left out of the count alongside that KPI\'s. Inactive until CAR-IN / CAR-OUT tags are picked in Admin.',
     9: 'ROs received this week that were also closed this week (closed ÷ received). A job opened on Thursday has little of the week left to close in, so this figure is structurally low — which is why it is shown for reference and left out of the overall achievement.',
-    18: 'Measured from the quotation being approved to a purchase order being raised against the vehicle — Odoo records no link from a purchase order back to a repair order, so the vehicle is the only way to see that an RFQ exists. Counted only for ROs still short of parts; ones with no vehicle set are skipped, because without one an RFQ cannot be seen either way. Purchase orders raised outside the five scored companies do not count as the RFQ, which is the same company scope RFQ confirmed and Parts placed use. An RFQ raised before approval counts as early, not late. Timed in calendar days, not business hours.',
+    18: 'Measured from the quotation being approved to a purchase order being raised against the vehicle — Odoo records no link from a purchase order back to a repair order, so the vehicle is the only way to see that an RFQ exists. Counted only for ROs still short of parts that have parts lines — a labour-only job has nothing to order; ones with no vehicle set are skipped, because without one an RFQ cannot be seen either way. Purchase orders raised outside the five scored companies do not count as the RFQ, which is the same company scope RFQ confirmed and Parts placed use. An RFQ raised before approval counts as early, not late. A missed RFQ is charged to the branch\'s parts person — the one Odoo shows raising RFQs there — not to whoever opened the repair order. Timed in calendar days, not business hours.',
     19: 'Measured from a purchase order being created to its Confirmation Date. Counted only for purchases that belong to a job card in the Orders tab: the order must carry a vehicle, and that vehicle must have a non-historical job card that was already open when the order was raised — the same test Parts placed uses, asked at creation instead of confirmation. That leaves out shop consumables and stationery, purchases for job cards moved to Historical, and purchases for vehicles with no open job. Cancelled requests are left out, and so are confirmed ones carrying no confirmation date, since there is nothing to measure to. Timed in calendar days, not business hours.',
     20: 'Measured from a purchase order\'s Confirmation Date to its Arrival date, judged against the whole job card\'s parts rather than this order\'s own lines — one job\'s parts routinely arrive across several orders, and the vehicle is only unblocked when the last of them is in. The job is matched through the vehicle: the newest non-historical job card that was already open when the order was confirmed — a job card already closed by then belongs to a different visit and cannot receive these parts. Orders with no such job card are skipped, and ones whose parts are complete but which carry no Arrival date are accepted as on time. Timed in calendar days, not business hours.',
     21: 'The share of this week\'s quotations the customer approved, meaning confirmed into a sale order. Counted from quotations created this week: Odoo records no reliable moment a quotation was sent, so creation stands in for sending. Only quotations attached to a job card in the Orders tab are counted — one whose repair orders have all been moved to Historical, or which has no repair order at all, is out of scope, which is what keeps counter parts sales and retail orders out of the rate. Drafts stay in the count on purpose — Send by Email is unused here, so an unapproved quotation sits in draft for good and dropping drafts would leave only the approved ones. In a week still running the newest quotations are simply undecided, so the figure reads low and settles upward as the week closes. Insurance jobs are exempt — the insurer decides those, not the customer. No time limit applies.',

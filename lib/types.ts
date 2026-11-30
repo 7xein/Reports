@@ -231,7 +231,7 @@ export const KPI_DEFINITIONS = [
   { id: 14, name: 'Check-in after RO',       group: 'Workshop stages', section: 'advisor', rule: 'Check-in must be completed within the configured time of the RO being created — measured by the RO reaching Inspection.' },
   { id: 15, name: 'Inspection duration',     group: 'Workshop stages', section: 'workshop', rule: 'Inspection must not run longer than the configured time — measured from the RO entering Inspection to its quotation being created.' },
   { id: 16, name: 'QA duration',             group: 'Workshop stages', section: 'workshop', rule: 'A repair order must not sit in QA longer than the configured time.' },
-  { id: 18, name: 'RFQ after approval',      group: 'Workshop stages', section: 'workshop', rule: 'An RFQ must be raised within the configured time of the quotation being approved, counted only for repair orders whose parts are not all available.' },
+  { id: 18, name: 'RFQ after approval',      group: 'Workshop stages', section: 'workshop', rule: 'An RFQ must be raised within the configured time of the quotation being approved, counted only for repair orders whose parts are not all available. Repair orders with no parts lines are not judged.' },
   { id: 19, name: 'RFQ confirmed',           group: 'Workshop stages', section: 'workshop', rule: 'An RFQ must be confirmed into a purchase order within the configured time of being raised.' },
   { id: 20, name: 'Parts placed',            group: 'Workshop stages', section: 'workshop', rule: 'Once a purchase order is confirmed, the repair order\'s parts must be received (Done quantity reaching Demand) within the configured time.' },
 ] as const;
