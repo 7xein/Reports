@@ -2682,8 +2682,13 @@ export async function computeKpiEvaluations(
           // `is_parts_available` alone is not enough: it is also false on a
           // labour-only job, which has nothing to order and so can never raise
           // an RFQ. The parts-lines relation is read alongside it and an order
-          // with no lines is left unjudged below. If the relation cannot be
-          // found, nothing is excluded — the old scope — and a note says so.
+          // with no LIVE lines is left unjudged below. A line is live by the
+          // EVHUB parts-chain rule (lib/reports/parts-chain.ts): not a removed
+          // or recycled part, and not cancelled — so an order whose only lines
+          // are cancelled or taken out also has nothing to order. The "short"
+          // test is not applied: is_parts_available = false already says that.
+          // If the relation cannot be found, nothing is excluded — the old
+          // scope — and a note says so.
           const partsRel = await resolvePartsFields(meta);
           const lineField = partsRel?.lineField;
           if (!partsRel) {
@@ -2701,6 +2706,40 @@ export async function computeKpiEvaluations(
                 ...notHist,
               ]], { fields: roFields, limit: 0 })) as Rec[]);
             } catch { /* a failed chunk leaves its orders unjudged rather than failing the KPI */ }
+          }
+
+          // Which parts lines are live. Only state and line type are read, and
+          // only those this instance has; with neither, every line counts as
+          // live and the check falls back to "has any lines at all".
+          const deadLines = new Set<number>();
+          let unreadLines = 0;
+          if (partsRel && lineField) {
+            const lineMeta = await readFieldsMeta(partsRel.model);
+            const lineReadFields = ['state', 'repair_line_type']
+              .filter((f) => !!lineMeta && Object.prototype.hasOwnProperty.call(lineMeta, f));
+            if (lineReadFields.length) {
+              const lineIds = [...new Set(ros.flatMap((r) => {
+                const v = r[lineField];
+                return Array.isArray(v) ? (v as number[]) : [];
+              }))];
+              for (let i = 0; i < lineIds.length; i += 4000) {
+                const part = lineIds.slice(i, i + 4000);
+                try {
+                  const read = (await call(partsRel.model, 'read', [part], { fields: lineReadFields })) as Rec[];
+                  for (const l of read) {
+                    if (l.repair_line_type === 'remove' || l.repair_line_type === 'recycle' || l.state === 'cancel') {
+                      deadLines.add(l.id as number);
+                    }
+                  }
+                } catch {
+                  // An unread line is kept as live, so its order is judged as before.
+                  unreadLines += part.length;
+                }
+              }
+            }
+          }
+          if (unreadLines) {
+            notes.push(`${unreadLines} parts line${unreadLines === 1 ? '' : 's'} could not be read for RFQ after approval, so their repair orders were judged as if they needed parts.`);
           }
 
           // When each vehicle had a purchase order raised against it. Every state
@@ -2772,8 +2811,9 @@ export async function computeKpiEvaluations(
           // carries no readable creator still falls back to whoever opened the
           // repair order.
           //
-          // A repair order with no parts lines is a labour-only job — nothing to
-          // order, so no RFQ was ever due — and is not judged at all.
+          // A repair order with no live parts lines (none at all, or only
+          // cancelled / removed / recycled ones) has nothing to order, so no RFQ
+          // was ever due, and is not judged at all.
           const rosterEntries = config.saRoster ?? [];
           const partsPersonCache = new Map<Branch, Performer | null>();
           const partsPersonFor = (branch: Branch): Performer | null => {
@@ -2798,10 +2838,11 @@ export async function computeKpiEvaluations(
             const soId = m2o(r.sale_order_id)?.[0];
             const approved = soId != null ? approvedAt[soId] : undefined;
             if (approved == null) continue;
-            // Labour-only: no parts lines, so no RFQ could ever be due.
+            // No live parts lines, so no RFQ could ever be due.
             if (lineField) {
               const lines = r[lineField];
-              if (!Array.isArray(lines) || lines.length === 0) { noParts++; continue; }
+              const live = Array.isArray(lines) && (lines as number[]).some((id) => !deadLines.has(id));
+              if (!live) { noParts++; continue; }
             }
             const fleet = m2o(r.fleet_id)?.[0];
             // The vehicle is the only link back to a purchase order, so without
@@ -2851,7 +2892,7 @@ export async function computeKpiEvaluations(
             notes.push(`${noPartsPerson} missed RFQ${noPartsPerson === 1 ? '' : 's'} in ${[...noPartsPersonBranches].join(', ')} had no parts person derived from Odoo, so ${noPartsPerson === 1 ? 'it counts' : 'they count'} for the branch only. Run 'Refresh ownership now' in Admin.`);
           }
           if (noParts) {
-            notes.push(`RFQ after approval skipped ${noParts} approved repair order${noParts === 1 ? '' : 's'} with no parts lines — a job with nothing to order needs no RFQ.`);
+            notes.push(`RFQ after approval skipped ${noParts} approved repair order${noParts === 1 ? '' : 's'} with no live parts lines (none, or only cancelled / removed parts) — a job with nothing to order needs no RFQ.`);
           }
           if (noVehicle) {
             notes.push(`RFQ after approval ignored ${noVehicle} repair order${noVehicle === 1 ? '' : 's'} with no vehicle set — the purchase order link runs through the vehicle, so an RFQ could not be seen either way.`);
@@ -3688,7 +3729,7 @@ export async function computeKpiEvaluations(
     5: 'Checks whether the RO carries a tag now — not when the tag was added. Odoo records no timestamp of its own for a tag here, so one added late still reads as present. ROs younger than the limit are left out of the count, so the figure covers only ROs that have had their full window.',
     8: 'A straight yes/no: does the RO carry a CAR-IN or CAR-OUT tag showing whether the vehicle is on site. No time limit of its own applies, but ROs younger than the Tag on creation limit are left out of the count alongside that KPI\'s. Inactive until CAR-IN / CAR-OUT tags are picked in Admin.',
     9: 'ROs received this week that were also closed this week (closed ÷ received). A job opened on Thursday has little of the week left to close in, so this figure is structurally low — which is why it is shown for reference and left out of the overall achievement.',
-    18: 'Measured from the quotation being approved to a purchase order being raised against the vehicle — Odoo records no link from a purchase order back to a repair order, so the vehicle is the only way to see that an RFQ exists. Counted only for ROs still short of parts that have parts lines — a labour-only job has nothing to order; ones with no vehicle set are skipped, because without one an RFQ cannot be seen either way. Purchase orders raised outside the five scored companies do not count as the RFQ, which is the same company scope RFQ confirmed and Parts placed use. An RFQ raised before approval counts as early, not late. A missed RFQ is charged to the branch\'s parts person — the one Odoo shows raising RFQs there — not to whoever opened the repair order. Timed in calendar days, not business hours.',
+    18: 'Measured from the quotation being approved to a purchase order being raised against the vehicle — Odoo records no link from a purchase order back to a repair order, so the vehicle is the only way to see that an RFQ exists. Counted only for ROs still short of parts that have live parts lines (cancelled, removed and recycled lines don\'t count) — a labour-only job has nothing to order; ones with no vehicle set are skipped, because without one an RFQ cannot be seen either way. Purchase orders raised outside the five scored companies do not count as the RFQ, which is the same company scope RFQ confirmed and Parts placed use. An RFQ raised before approval counts as early, not late. A missed RFQ is charged to the branch\'s parts person — the one Odoo shows raising RFQs there — not to whoever opened the repair order. Timed in calendar days, not business hours.',
     19: 'Measured from a purchase order being created to its Confirmation Date. Counted only for purchases that belong to a job card in the Orders tab: the order must carry a vehicle, and that vehicle must have a non-historical job card that was already open when the order was raised — the same test Parts placed uses, asked at creation instead of confirmation. That leaves out shop consumables and stationery, purchases for job cards moved to Historical, and purchases for vehicles with no open job. Cancelled requests are left out, and so are confirmed ones carrying no confirmation date, since there is nothing to measure to. Timed in calendar days, not business hours.',
     20: 'Measured from a purchase order\'s Confirmation Date to its Arrival date, judged against the whole job card\'s parts rather than this order\'s own lines — one job\'s parts routinely arrive across several orders, and the vehicle is only unblocked when the last of them is in. The job is matched through the vehicle: the newest non-historical job card that was already open when the order was confirmed — a job card already closed by then belongs to a different visit and cannot receive these parts. Orders with no such job card are skipped, and ones whose parts are complete but which carry no Arrival date are accepted as on time. Timed in calendar days, not business hours.',
     21: 'The share of this week\'s quotations the customer approved, meaning confirmed into a sale order. Counted from quotations created this week: Odoo records no reliable moment a quotation was sent, so creation stands in for sending. Only quotations attached to a job card in the Orders tab are counted — one whose repair orders have all been moved to Historical, or which has no repair order at all, is out of scope, which is what keeps counter parts sales and retail orders out of the rate. Drafts stay in the count on purpose — Send by Email is unused here, so an unapproved quotation sits in draft for good and dropping drafts would leave only the approved ones. In a week still running the newest quotations are simply undecided, so the figure reads low and settles upward as the week closes. Insurance jobs are exempt — the insurer decides those, not the customer. No time limit applies.',
