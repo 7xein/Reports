@@ -10,7 +10,7 @@ import {
   type ReportSection,
   type ReportSlug,
 } from '@/lib/reports/types';
-import { getSubBranches, subKey } from '@/lib/types';
+import { getSubBranches, subKey, GROUP_SCOPES } from '@/lib/types';
 import { NO_BRANCH_ACCESS_MESSAGE } from '@/lib/access';
 import { BranchScopePicker } from '@/components/BranchScopePicker';
 import { NoBranchAccess } from '@/components/NoBranchAccess';
@@ -213,6 +213,9 @@ export function ReportView({
   // Every scope the picker can reach for this report; a remembered scope outside it reads as 'all'.
   const validScopes = useMemo(() => {
     const set = new Set<string>(['all']);
+    // The two group scopes, exactly as the server's validScopes offers them —
+    // left out, picking "Branches only" / "Stations only" fell back to 'all'.
+    if (data?.branches?.length) for (const g of GROUP_SCOPES) set.add(g);
     for (const b of data?.branches ?? []) {
       set.add(b);
       for (const s of getSubBranches(b)) set.add(subKey(b, s));
