@@ -195,6 +195,20 @@ const NO_PERFORMER = { id: null as number | null, name: 'No performer recorded' 
  */
 const BRANCH_ONLY_KPI_IDS: readonly number[] = [7, 9];
 
+/**
+ * KPIs that are charged to nobody for now, by the owner's decision.
+ *
+ * 15 (Inspection duration) and 16 (QA duration) will later be performed by
+ * specific people the owner will add; until then no current person carries
+ * them. Unlike BRANCH_ONLY_KPI_IDS they keep their normal group ("Workshop
+ * stages") and count toward branch and company achievement exactly as before —
+ * only individual attribution goes. record() therefore names nobody for them
+ * whatever performer the KPI block worked out, they are not counted in the
+ * "could not be charged to anyone" disclosure, and cardKpisFor keeps them off
+ * every card even through a derived ownership entry.
+ */
+const UNASSIGNED_KPI_IDS: readonly number[] = [15, 16];
+
 // ── Aggregation ────────────────────────────────────────────────────
 const VIOLATION_CAP = 50;
 
@@ -1352,7 +1366,9 @@ export async function computeKpiEvaluations(
       if (createdAt == null) undatedUnderCutoff++;
       else if (createdAt < cutoffMs) return;   // created before the KPI start date
     }
-    if (who.id == null && !BRANCH_ONLY_KPI_IDS.includes(kpiId)) {
+    // 15 and 16 are charged to nobody for now, whoever performed them.
+    if (UNASSIGNED_KPI_IDS.includes(kpiId)) who = NO_PERFORMER;
+    else if (who.id == null && !BRANCH_ONLY_KPI_IDS.includes(kpiId)) {
       unattributed.set(kpiId, (unattributed.get(kpiId) ?? 0) + 1);
     }
     evals.push({ kpiId, branch, userId: who.id, userName: who.name, compliant, ref });
@@ -1415,9 +1431,11 @@ export async function computeKpiEvaluations(
     const branch = cid != null ? idToBranch[cid] : undefined;
     if (!branch) return; // untracked company (CarDIP, …)
     const u = m2o(rec.create_uid);
-    const who = performedBy === undefined
-      ? { id: u?.[0] ?? null, name: u?.[1] ?? 'Unknown' }
-      : (performedBy ?? NO_PERFORMER);
+    const who = UNASSIGNED_KPI_IDS.includes(kpiId)
+      ? NO_PERFORMER   // 15 and 16: charged to nobody for now (see UNASSIGNED_KPI_IDS)
+      : performedBy === undefined
+        ? { id: u?.[0] ?? null, name: u?.[1] ?? 'Unknown' }
+        : (performedBy ?? NO_PERFORMER);
     record(kpiId, branch, who, compliant, ref, createdAt !== undefined ? createdAt : odooTime(rec.create_date));
   };
 
@@ -2376,7 +2394,9 @@ export async function computeKpiEvaluations(
       };
 
       if (on(15)) judgeQuoteTiming(15, businessHours(thresholds.inspectionHours ?? 27), 'Inspection duration', inspectedBy);
-      if (on(15) && noInspector) {
+      // Nobody is charged KPI 15 for now (UNASSIGNED_KPI_IDS), so who moved the
+      // car into Inspection is not used and this note would mislead.
+      if (on(15) && noInspector && !UNASSIGNED_KPI_IDS.includes(15)) {
         notes.push(`Inspection duration could not identify who moved ${noInspector} repair order${noInspector === 1 ? '' : 's'} into Inspection — the chatter author is not an internal Odoo user, or could not be read. ${noInspector === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
       }
       if (on(12)) judgeQuoteTiming(12, businessHours(thresholds.quoteSentHours ?? 4), 'Quote sent to customer', quotedBy);
@@ -2457,7 +2477,9 @@ export async function computeKpiEvaluations(
       if (outOfOrder) {
         notes.push(`QA duration left ${outOfOrder} repair order${outOfOrder === 1 ? '' : 's'} unjudged whose QA exit is recorded before its QA entry — the two stamps cannot both be right, so the dwell is not measurable and is not read as a pass.`);
       }
-      if (noMover) {
+      // Nobody is charged KPI 16 for now (UNASSIGNED_KPI_IDS), so who moved the
+      // car through QA is not used and this note would mislead.
+      if (noMover && !UNASSIGNED_KPI_IDS.includes(16)) {
         notes.push(`QA duration could not identify who moved ${noMover} repair order${noMover === 1 ? '' : 's'} through QA — the chatter author is not an internal Odoo user, or could not be read. ${noMover === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
       }
     }
@@ -3832,6 +3854,8 @@ export async function computeKpiEvaluations(
       // through an ownership entry, and "must reach no individual card" has to
       // hold whatever a future refresh writes.
       !BRANCH_ONLY_KPI_IDS.includes(id)
+      // 15 and 16 are charged to nobody for now (UNASSIGNED_KPI_IDS).
+      && !UNASSIGNED_KPI_IDS.includes(id)
       && (performed.has(id) || ownsKpi(config, branch, id, userId))
     ));
 
@@ -3992,6 +4016,10 @@ export async function computeKpiEvaluations(
    * and company figures and reach no card. KPIs 7 and 9 name nobody by design
    * and are not counted.
    */
+  if (UNASSIGNED_KPI_IDS.some((id) => enabled.includes(id))) {
+    notes.push('Inspection duration and QA duration are not charged to anyone for now — they will be assigned to specific people. Until then they count for the branch and company only.');
+  }
+
   if (unattributed.size) {
     const total = [...unattributed.values()].reduce((n, v) => n + v, 0);
     const what = [...unattributed]

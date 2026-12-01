@@ -20,6 +20,9 @@ import { KPI_DEFINITIONS, KpiConfig, kpiDisplayName } from './types';
 /** KPIs that are branch readings and name nobody (mirrors BRANCH_ONLY_KPI_IDS in lib/kpi.ts). */
 const BRANCH_READING_KPI_IDS: readonly number[] = [7, 9];
 
+/** KPIs charged to nobody for now, until the owner assigns them (mirrors UNASSIGNED_KPI_IDS in lib/kpi.ts). */
+const UNASSIGNED_KPI_IDS: readonly number[] = [15, 16];
+
 export const OPEN_FLAGS_COLUMNS = [
   'Branch', 'KPI', 'KPI rule', 'Reference', 'Person responsible', 'Repair order stage', 'Repair order tags',
 ] as const;
@@ -122,6 +125,7 @@ async function repairOrderDetails(refs: string[]): Promise<Map<string, { stage: 
 /** Who a failing verdict names, as the sheet shows it. */
 export function personLabel(e: Pick<Evaluation, 'kpiId' | 'userId' | 'userName'>): string {
   if (BRANCH_READING_KPI_IDS.includes(e.kpiId)) return 'Branch reading (no individual)';
+  if (UNASSIGNED_KPI_IDS.includes(e.kpiId)) return 'Not assigned yet';
   return e.userId == null ? 'No one identified' : e.userName;
 }
 
