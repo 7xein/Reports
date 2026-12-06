@@ -1174,7 +1174,7 @@ export async function computeKpiEvaluations(
     { key: 'deliveryHours',         label: 'Delivered after repair',    unit: 'business hr' },
     { key: 'quoteApprovalHours',    label: 'Quote approval',            unit: 'business hr' },
     { key: 'quoteSentHours',        label: 'Quote sent to customer',    unit: 'business hr' },
-    { key: 'checkInHours',          label: 'Check-in after RO',         unit: 'business hr' },
+    { key: 'checkInHours',          label: 'Open a repair order',       unit: 'business hr' },
     { key: 'inspectionHours',       label: 'Inspection duration',       unit: 'business hr' },
     { key: 'qaHours',               label: 'QA duration',               unit: 'business hr' },
     { key: 'mentionResponseHours',  label: 'Chatter response',          unit: 'business hr' },
@@ -2342,13 +2342,13 @@ export async function computeKpiEvaluations(
       if (elapsed(roAt, now) > limitMs) { judged++; push(14, r, false, ref, roOpener(r)); }
     }
     if (noMover) {
-      notes.push(`Check-in after RO could not identify who moved ${noMover} repair order${noMover === 1 ? '' : 's'} into Inspection — the chatter author is not an internal Odoo user, or could not be read. ${noMover === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
+      notes.push(`Open a repair order could not identify who moved ${noMover} repair order${noMover === 1 ? '' : 's'} into Inspection — the chatter author is not an internal Odoo user, or could not be read. ${noMover === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
     }
     if (unobserved) {
       notes.push(`Check-in ignored ${unobserved} of ${weekROs.length} ROs with no stage history at all — they moved before tracking was switched on, so their check-in was never recorded. Judged ${judged}.`);
     }
     if (outOfOrder) {
-      notes.push(`Check-in after RO left ${outOfOrder} RO${outOfOrder === 1 ? '' : 's'} unjudged whose first Inspection entry is dated before the repair order was created — the two stamps cannot both be right, so the time taken is not measurable and is not read as a pass.`);
+      notes.push(`Open a repair order left ${outOfOrder} RO${outOfOrder === 1 ? '' : 's'} unjudged whose first Inspection entry is dated before the repair order was created — the two stamps cannot both be right, so the time taken is not measurable and is not read as a pass.`);
     }
   }
 
@@ -3834,7 +3834,7 @@ export async function computeKpiEvaluations(
   // loud, because the alternative is a fine nobody can account for.
   const CLOCK_TIMED_IDS = [1, 2, 11, 12, 14, 15, 16, 17];
   if (!holidays.length && CLOCK_TIMED_IDS.some(on)) {
-    notes.push('No public holidays are configured, so a holiday counts as an ordinary working day and burns about nine business hours out of every limit it falls inside. At the current thresholds a single one-day holiday is enough on its own to fail Invoice on delivery, Check-in after RO and Chatter response. Enter the dates under Admin → KPI Configuration, one YYYY-MM-DD per line.');
+    notes.push('No public holidays are configured, so a holiday counts as an ordinary working day and burns about nine business hours out of every limit it falls inside. At the current thresholds a single one-day holiday is enough on its own to fail Invoice on delivery, Open a repair order and Chatter response. Enter the dates under Admin → KPI Configuration, one YYYY-MM-DD per line.');
   }
 
   // ── Roll up ────────────────────────────────────────────────────────
