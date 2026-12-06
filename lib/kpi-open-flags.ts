@@ -13,14 +13,14 @@
 
 import * as XLSX from 'xlsx-js-style';
 import { autoWidth, boldHeaderRow } from './xlsx';
-import { computeKpiEvaluations, type Evaluation } from './kpi';
+import { computeKpiEvaluations, NOT_ASSIGNED, type Evaluation } from './kpi';
 import { call } from './odoo';
 import { KPI_DEFINITIONS, KpiConfig, kpiDisplayName } from './types';
 
 /** KPIs that are branch readings and name nobody (mirrors BRANCH_ONLY_KPI_IDS in lib/kpi.ts). */
 const BRANCH_READING_KPI_IDS: readonly number[] = [7, 9];
 
-/** KPIs charged to nobody for now, until the owner assigns them (mirrors UNASSIGNED_KPI_IDS in lib/kpi.ts). */
+/** KPIs charged only to a person an admin assigned them to (mirrors UNASSIGNED_KPI_IDS in lib/kpi.ts). */
 const UNASSIGNED_KPI_IDS: readonly number[] = [15, 16];
 
 export const OPEN_FLAGS_COLUMNS = [
@@ -122,10 +122,21 @@ async function repairOrderDetails(refs: string[]): Promise<Map<string, { stage: 
   return out;
 }
 
-/** Who a failing verdict names, as the sheet shows it. */
+/**
+ * Who a failing verdict names, as the sheet shows it.
+ *
+ * "Not assigned" is a verdict the engine deliberately charged to nobody because
+ * of admin assignments (NOT_ASSIGNED in lib/kpi.ts): the person it would have
+ * named is assigned other KPIs, or — for 15 and 16 — is not assigned that KPI.
+ * Every 15/16 verdict naming nobody arrives that way now; the KPI check stays
+ * as a guard so one can never read "No one identified". A 15/16 verdict naming
+ * an assigned person shows that person.
+ */
 export function personLabel(e: Pick<Evaluation, 'kpiId' | 'userId' | 'userName'>): string {
   if (BRANCH_READING_KPI_IDS.includes(e.kpiId)) return 'Branch reading (no individual)';
-  if (UNASSIGNED_KPI_IDS.includes(e.kpiId)) return 'Not assigned yet';
+  if (e.userId == null && (e.userName === NOT_ASSIGNED.name || UNASSIGNED_KPI_IDS.includes(e.kpiId))) {
+    return NOT_ASSIGNED.name;
+  }
   return e.userId == null ? 'No one identified' : e.userName;
 }
 

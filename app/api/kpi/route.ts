@@ -27,6 +27,10 @@
  * full history, so the Branch Leaderboard ranks all branches while drill-down
  * stays limited to the user's own. Admins have the full tree; one-person users
  * get none.
+ *
+ * `assignments` and `enabledKpis` (admin only): config.kpiAssignments (Odoo user
+ * id → KPI ids; an absent key is "Automatic") and the enabled KPI ids, for the
+ * per-person assignment editor, which saves through POST /api/kpi/assignments.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -131,6 +135,7 @@ function responseBody(
   personId: number | null,
   companyVisible: boolean,
   cached: boolean,
+  isAdmin: boolean,
 ) {
   const out = forUser(full, history, access, config, personId, companyVisible);
   return {
@@ -142,6 +147,10 @@ function responseBody(
     leaderboard: kpiLeaderboard(full),
     // Figures-only board of every branch, for the companyHidden case only.
     ...(out.companyHidden ? { branchBoard: branchBoard(full, history) } : {}),
+    // Admin only: who carries which KPIs (absent key = Automatic) and which
+    // KPIs are switched on, for the per-person assignment editor. Nobody else
+    // receives either.
+    ...(isAdmin ? { assignments: config.kpiAssignments ?? {}, enabledKpis: config.enabledKpis } : {}),
   };
 }
 
@@ -207,7 +216,8 @@ export async function GET(req: NextRequest) {
   const weekParam = req.nextUrl.searchParams.get('week') ?? undefined;
   const wantsRefresh = req.nextUrl.searchParams.get('refresh') === '1';
   // Only an admin may force a fresh (expensive) recompute.
-  const refresh = wantsRefresh && hasTab(user, 'admin');
+  const isAdmin = hasTab(user, 'admin');
+  const refresh = wantsRefresh && isAdmin;
 
   try {
     const data = await readData();
@@ -224,7 +234,7 @@ export async function GET(req: NextRequest) {
         const cached = await (await redis()).get<KpiTree>(key);
         if (cached) {
           return NextResponse.json(
-            responseBody(cached, recentHistory(data.kpiHistory, weekStart), access, config, personId, companyVisible, true),
+            responseBody(cached, recentHistory(data.kpiHistory, weekStart), access, config, personId, companyVisible, true, isAdmin),
           );
         }
       } catch { /* cache miss/unavailable — fall through to a live compute */ }
@@ -249,7 +259,7 @@ export async function GET(req: NextRequest) {
       history = recentHistory(data.kpiHistory, weekStart);
     }
 
-    return NextResponse.json(responseBody(tree, history, access, config, personId, companyVisible, false));
+    return NextResponse.json(responseBody(tree, history, access, config, personId, companyVisible, false, isAdmin));
   } catch (error) {
     console.error('❌ [api/kpi] failed:', error);
     return NextResponse.json(

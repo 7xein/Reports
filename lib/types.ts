@@ -543,6 +543,23 @@ export interface KpiConfig {
    * card carries no KPIs rather than guessing at a set.
    */
   kpiOwners?: KpiOwners;
+  /**
+   * Configured, not derived: the KPIs an admin has assigned to each person.
+   *
+   * Key: Odoo user id as a string (JSON object keys round-trip as strings).
+   * Value: the KPI ids that person carries — in every branch they are rostered
+   * in. An ABSENT key means "Automatic": the person's card and attribution
+   * follow the derived ownership (`kpiOwners`) and the work they performed,
+   * exactly as before assignments existed. A PRESENT key, even an empty array,
+   * overrides that: their card carries exactly the assigned ∩ enabled KPIs
+   * (never 7 or 9, which are branch readings), and a verdict they performed on
+   * a KPI outside the list goes to the branch only. KPIs 15 and 16 reach a
+   * person only through an explicit assignment.
+   *
+   * Never defaulted to {} by withKpiDefaults, and kept from the store over the
+   * Admin form on save — it is written only by POST /api/kpi/assignments.
+   */
+  kpiAssignments?: Record<string, number[]>;
   enabledKpis: number[];
   /**
    * Per-KPI section override, edited in Admin — it overrides the per-definition

@@ -38,6 +38,9 @@
  * derived from Odoo activity (`config.kpiOwners`, populated by the refresh and
  * only read here). No role and no section label is involved: a label can
  * contradict what somebody actually does, and then somebody has to arbitrate it.
+ * An admin may override both for a person (`config.kpiAssignments`): their card
+ * then carries exactly the assigned KPIs, and a verdict of theirs on any other
+ * KPI counts for the branch only (NOT_ASSIGNED).
  *
  * Weekly window: Saturday 00:00 → Friday 23:59 Gulf time (UTC+4).
  */
@@ -46,7 +49,7 @@ import {
   KPI_BRANCHES, Branch, KPI_DEFINITIONS, KpiConfig, StageSelector, SNAPSHOT_KPI_IDS, EXCLUDED_FROM_OVERALL, kpiDisplayName,
   KpiWeekSummary, KpiSection, KPI_SECTION_ORDER, KPI_IDS_FOR_EVERYONE, sectionOf, resolveAgeField, DEFAULT_KPI_CONFIG,
   rosterBranches, rosterRoles, rolesForKpi, KpiRole, KPI_ROLE_ORDER,
-  ownersFor, ownsKpi, KPI_OWNER_FLOOR, KPI_OWNER_WINDOW_DAYS,
+  ownersFor, KPI_OWNER_FLOOR, KPI_OWNER_WINDOW_DAYS,
 } from './types';
 import { call, kpiCompanyIds, mainCompanyIdFor, OdooDomain, notHistorical, HISTORICAL_FIELD, isHistorical } from './odoo';
 import { businessMsBetween, businessHours } from './business-hours';
@@ -196,18 +199,67 @@ const NO_PERFORMER = { id: null as number | null, name: 'No performer recorded' 
 const BRANCH_ONLY_KPI_IDS: readonly number[] = [7, 9];
 
 /**
- * KPIs that are charged to nobody for now, by the owner's decision.
+ * Who an evaluation names when the person who would otherwise be charged has an
+ * admin assignment (`config.kpiAssignments`) that does not include this KPI —
+ * or, for KPIs 15 and 16, when the performer is not explicitly assigned them.
+ * It counts for the branch and company only, reaches no card, and is NOT a
+ * failure to read anybody, so it is never counted in the "could not be charged
+ * to anyone" disclosure. Exported so the open-flags sheet can label it.
+ */
+export const NOT_ASSIGNED = { id: null as number | null, name: 'Not assigned' };
+
+/**
+ * KPIs charged only to a person an admin has explicitly assigned them to.
  *
- * 15 (Inspection duration) and 16 (QA duration) will later be performed by
- * specific people the owner will add; until then no current person carries
- * them. Unlike BRANCH_ONLY_KPI_IDS they keep their normal group ("Workshop
- * stages") and count toward branch and company achievement exactly as before —
- * only individual attribution goes. record() therefore names nobody for them
- * whatever performer the KPI block worked out, they are not counted in the
- * "could not be charged to anyone" disclosure, and cardKpisFor keeps them off
- * every card even through a derived ownership entry.
+ * 15 (Inspection duration) and 16 (QA duration) are performed by specific
+ * people the owner names on the KPI page (`config.kpiAssignments`). Unlike
+ * BRANCH_ONLY_KPI_IDS they keep their normal group ("Workshop stages") and count
+ * toward branch and company achievement exactly as before. Individually,
+ * record() keeps the performer the KPI block worked out only when that person's
+ * assignment includes the KPI; otherwise the verdict names NOT_ASSIGNED, which
+ * is not counted in the "could not be charged to anyone" disclosure. Derived
+ * ownership never puts them on a card — only an explicit assignment does (see
+ * cardKpisFor and effectiveOwnersFor).
  */
 const UNASSIGNED_KPI_IDS: readonly number[] = [15, 16];
+
+/**
+ * The KPI ids an admin has assigned to this person, or undefined when the
+ * person is on "Automatic" (no entry) — derived ownership and the work they
+ * performed decide, as before assignments existed.
+ */
+function assignedKpisOf(config: KpiConfig, userId: number): number[] | undefined {
+  return config.kpiAssignments?.[String(userId)];
+}
+
+/**
+ * Who answers for a KPI in a branch once admin assignments are applied:
+ *
+ *   • the derived owners (`config.kpiOwners`), minus anyone whose assignment
+ *     exists and leaves this KPI out — and, for KPIs 15 and 16, minus every
+ *     automatic owner too, because derived ownership never carries those;
+ *   • plus every roster person in that branch whose assignment includes it.
+ *
+ * Used everywhere this file consults ownership, so an assignment and the
+ * derived map can never disagree about who owns what.
+ */
+function effectiveOwnersFor(config: KpiConfig, branch: string, kpiId: number): number[] {
+  const out = new Set<number>();
+  for (const uid of ownersFor(config, branch, kpiId)) {
+    const a = assignedKpisOf(config, uid);
+    if (a === undefined ? !UNASSIGNED_KPI_IDS.includes(kpiId) : a.includes(kpiId)) out.add(uid);
+  }
+  for (const r of config.saRoster ?? []) {
+    if (!rosterBranches(r).includes(branch)) continue;
+    if (assignedKpisOf(config, r.odooUserId)?.includes(kpiId)) out.add(r.odooUserId);
+  }
+  return [...out];
+}
+
+/** Whether this person answers for this KPI in this branch, assignments applied. */
+function ownsKpiEffective(config: KpiConfig, branch: string, kpiId: number, userId: number): boolean {
+  return effectiveOwnersFor(config, branch, kpiId).includes(userId);
+}
 
 // ── Aggregation ────────────────────────────────────────────────────
 const VIOLATION_CAP = 50;
@@ -1366,9 +1418,18 @@ export async function computeKpiEvaluations(
       if (createdAt == null) undatedUnderCutoff++;
       else if (createdAt < cutoffMs) return;   // created before the KPI start date
     }
-    // 15 and 16 are charged to nobody for now, whoever performed them.
-    if (UNASSIGNED_KPI_IDS.includes(kpiId)) who = NO_PERFORMER;
-    else if (who.id == null && !BRANCH_ONLY_KPI_IDS.includes(kpiId)) {
+    // Admin assignments (config.kpiAssignments). 15 and 16 reach a person only
+    // when that person is explicitly assigned them; any other KPI leaves a
+    // person who has an assignment that does not include it. Either way the
+    // verdict names NOT_ASSIGNED: branch and company only, and not counted as
+    // "could not be charged to anyone" — somebody was named, deliberately not
+    // charged. A person on Automatic (no entry) is charged exactly as before.
+    const assigned = who.id != null ? assignedKpisOf(config, who.id) : undefined;
+    if (UNASSIGNED_KPI_IDS.includes(kpiId)) {
+      if (who.id == null || !assigned?.includes(kpiId)) who = NOT_ASSIGNED;
+    } else if (who.id != null && assigned && !assigned.includes(kpiId)) {
+      who = NOT_ASSIGNED;
+    } else if (who.id == null && !BRANCH_ONLY_KPI_IDS.includes(kpiId)) {
       unattributed.set(kpiId, (unattributed.get(kpiId) ?? 0) + 1);
     }
     evals.push({ kpiId, branch, userId: who.id, userName: who.name, compliant, ref });
@@ -1431,11 +1492,11 @@ export async function computeKpiEvaluations(
     const branch = cid != null ? idToBranch[cid] : undefined;
     if (!branch) return; // untracked company (CarDIP, …)
     const u = m2o(rec.create_uid);
-    const who = UNASSIGNED_KPI_IDS.includes(kpiId)
-      ? NO_PERFORMER   // 15 and 16: charged to nobody for now (see UNASSIGNED_KPI_IDS)
-      : performedBy === undefined
-        ? { id: u?.[0] ?? null, name: u?.[1] ?? 'Unknown' }
-        : (performedBy ?? NO_PERFORMER);
+    // 15 and 16 (UNASSIGNED_KPI_IDS) and admin assignments are applied in
+    // record(), the one choke point, so the performer is passed through as is.
+    const who = performedBy === undefined
+      ? { id: u?.[0] ?? null, name: u?.[1] ?? 'Unknown' }
+      : (performedBy ?? NO_PERFORMER);
     record(kpiId, branch, who, compliant, ref, createdAt !== undefined ? createdAt : odooTime(rec.create_date));
   };
 
@@ -2394,8 +2455,10 @@ export async function computeKpiEvaluations(
       };
 
       if (on(15)) judgeQuoteTiming(15, businessHours(thresholds.inspectionHours ?? 27), 'Inspection duration', inspectedBy);
-      // Nobody is charged KPI 15 for now (UNASSIGNED_KPI_IDS), so who moved the
-      // car into Inspection is not used and this note would mislead.
+      // Left suppressed: KPI 15 reaches only a person an admin assigned it to
+      // (UNASSIGNED_KPI_IDS), so the repair order's opener is charged only if
+      // they happen to be assigned it, and this note's last sentence would
+      // mislead. Unassigned verdicts already count for the branch only.
       if (on(15) && noInspector && !UNASSIGNED_KPI_IDS.includes(15)) {
         notes.push(`Inspection duration could not identify who moved ${noInspector} repair order${noInspector === 1 ? '' : 's'} into Inspection — the chatter author is not an internal Odoo user, or could not be read. ${noInspector === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
       }
@@ -2477,8 +2540,9 @@ export async function computeKpiEvaluations(
       if (outOfOrder) {
         notes.push(`QA duration left ${outOfOrder} repair order${outOfOrder === 1 ? '' : 's'} unjudged whose QA exit is recorded before its QA entry — the two stamps cannot both be right, so the dwell is not measurable and is not read as a pass.`);
       }
-      // Nobody is charged KPI 16 for now (UNASSIGNED_KPI_IDS), so who moved the
-      // car through QA is not used and this note would mislead.
+      // Left suppressed, as for KPI 15 above: KPI 16 reaches only a person an
+      // admin assigned it to (UNASSIGNED_KPI_IDS), so "charged to whoever opened
+      // the repair order" would mislead.
       if (noMover && !UNASSIGNED_KPI_IDS.includes(16)) {
         notes.push(`QA duration could not identify who moved ${noMover} repair order${noMover === 1 ? '' : 's'} through QA — the chatter author is not an internal Odoo user, or could not be read. ${noMover === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
       }
@@ -2840,7 +2904,7 @@ export async function computeKpiEvaluations(
           const partsPersonCache = new Map<Branch, Performer | null>();
           const partsPersonFor = (branch: Branch): Performer | null => {
             if (partsPersonCache.has(branch)) return partsPersonCache.get(branch) ?? null;
-            const owners = ownersFor(config, branch, 18);
+            const owners = effectiveOwnersFor(config, branch, 18);
             const counts = rfqRaisedByBranch[branch];
             const pick = owners.length
               ? [...owners].sort((a, b) => (counts?.get(b) ?? 0) - (counts?.get(a) ?? 0) || a - b)[0]
@@ -3823,7 +3887,7 @@ export async function computeKpiEvaluations(
    * page's word for who answers for what.
    */
   const ownershipDerived = KPI_BRANCHES.some(
-    (b) => KPI_DEFINITIONS.some((d) => ownersFor(config, b, d.id).length > 0),
+    (b) => KPI_DEFINITIONS.some((d) => effectiveOwnersFor(config, b, d.id).length > 0),
   );
   if (!ownershipDerived) {
     notes.push(`No KPI ownership has been derived from Odoo yet, so no individual card carries any KPI — every figure on this page is a branch or company reading. Who answers for a KPI is read from who performs its action in that branch, more than ${KPI_OWNER_FLOOR} times in ${KPI_OWNER_WINDOW_DAYS} days, and nothing stands in for that: a figure from a fallback would look exactly like a derived one on this page. Use "Refresh ownership now" under Admin → KPI Configuration to derive it. Individuals still appear with the work they personally performed, because that is observed rather than assumed.`);
@@ -3847,17 +3911,27 @@ export async function computeKpiEvaluations(
    * average, but an absent cell is also an absent row, which is the honest
    * rendering of "not this person's KPI".
    */
-  const cardKpisFor = (userId: number, branch: string, performed: Set<number>): number[] =>
-    enabled.filter((id) => (
+  const cardKpisFor = (userId: number, branch: string, performed: Set<number>): number[] => {
+    // An admin assignment (config.kpiAssignments) overrides both sources: the
+    // card carries exactly the assigned KPIs that are enabled, never 7 or 9.
+    // record() already sent this person's verdicts on any other KPI to the
+    // branch (NOT_ASSIGNED), so nothing of theirs is hidden by this.
+    const assigned = assignedKpisOf(config, userId);
+    if (assigned) {
+      return enabled.filter((id) => assigned.includes(id) && !BRANCH_ONLY_KPI_IDS.includes(id));
+    }
+    return enabled.filter((id) => (
       // 7 and 9 are branch readings and must reach no card at all — not even as
       // an empty row. They push no performer, so they can only arrive here
       // through an ownership entry, and "must reach no individual card" has to
       // hold whatever a future refresh writes.
       !BRANCH_ONLY_KPI_IDS.includes(id)
-      // 15 and 16 are charged to nobody for now (UNASSIGNED_KPI_IDS).
+      // 15 and 16 reach a card only through an explicit assignment
+      // (UNASSIGNED_KPI_IDS), never through derived ownership.
       && !UNASSIGNED_KPI_IDS.includes(id)
-      && (performed.has(id) || ownsKpi(config, branch, id, userId))
+      && (performed.has(id) || ownsKpiEffective(config, branch, id, userId))
     ));
+  };
 
   // Five nodes, not seven: the KPI section scores main branches only, so Qatar
   // and EV Hub build no node at all and no station figure is folded into one.
@@ -3988,7 +4062,7 @@ export async function computeKpiEvaluations(
     if (e.userId == null) continue;
     const entry = entryById.get(e.userId);
     if (!entry || !rosterBranches(entry).includes(e.branch)) continue;
-    if (ownsKpi(config, e.branch, e.kpiId, e.userId)) continue;
+    if (ownsKpiEffective(config, e.branch, e.kpiId, e.userId)) continue;
     const perBranch = unownedByUser.get(e.userId) ?? new Map<string, Map<number, number>>();
     const perKpi = perBranch.get(e.branch) ?? new Map<number, number>();
     perKpi.set(e.kpiId, (perKpi.get(e.kpiId) ?? 0) + 1);
@@ -4017,7 +4091,7 @@ export async function computeKpiEvaluations(
    * and are not counted.
    */
   if (UNASSIGNED_KPI_IDS.some((id) => enabled.includes(id))) {
-    notes.push('Inspection duration and QA duration are not charged to anyone for now — they will be assigned to specific people. Until then they count for the branch and company only.');
+    notes.push('Inspection duration and QA duration are charged only to people an admin has assigned them to on the KPI page; everything else counts for the branch and company only.');
   }
 
   if (unattributed.size) {

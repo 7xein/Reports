@@ -103,10 +103,17 @@ export async function POST(req: NextRequest) {
     // always wins over whatever the form sends. Otherwise an Admin tab opened
     // before the nightly refresh and saved after it would write the old owners
     // back over the new ones.
+    //
+    // kpiAssignments likewise: it is written only by POST /api/kpi/assignments,
+    // so the stored value always wins and the form's copy is dropped — an Admin
+    // tab opened before an assignment was made must not wipe it on save.
     const stored = current.kpiConfig as import('@/lib/types').KpiConfig | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { kpiAssignments: _formAssignments, ...payload } = body.payload as import('@/lib/types').KpiConfig;
     current.kpiConfig = {
-      ...(body.payload as import('@/lib/types').KpiConfig),
+      ...payload,
       ...(stored?.kpiOwners ? { kpiOwners: stored.kpiOwners } : {}),
+      ...(stored?.kpiAssignments ? { kpiAssignments: stored.kpiAssignments } : {}),
       updatedAt: new Date().toISOString(),
     };
   } else {

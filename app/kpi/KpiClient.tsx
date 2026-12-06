@@ -298,7 +298,132 @@ type TreeWithHistory = KpiTree & {
    * branches in `branches` can be drilled into.
    */
   branchBoard?: { name: string; achievement: number | null; delta: number | null }[];
+  /**
+   * Admin only: the KPIs an admin has chosen per person, keyed by Odoo user id
+   * (as a string). A person with no key is on Automatic (from Odoo).
+   */
+  assignments?: Record<string, number[]>;
+  /** Admin only: the KPIs switched on in the configuration. */
+  enabledKpis?: number[];
 };
+
+// ── Admin: choose a person's KPIs ──────────────────────────────────
+function KpiAssignPanel({ odooUserId, name, enabledKpis, saved, currentIds, onCancel, onSaved }: {
+  odooUserId: number;
+  name: string;
+  enabledKpis: number[];
+  saved: number[] | undefined;
+  currentIds: number[];
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [mode, setMode] = useState<'auto' | 'custom'>(saved ? 'custom' : 'auto');
+  const [ticked, setTicked] = useState<Set<number>>(() => new Set(saved ?? currentIds));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const choosable = enabledKpis.filter((id) => !BRANCH_ONLY_IDS.includes(id));
+  const groups = GROUP_ORDER
+    .map((g) => ({
+      group: g,
+      defs: KPI_DEFINITIONS.filter((d) => d.group === g && choosable.includes(d.id)),
+    }))
+    .filter((g) => g.defs.length > 0);
+
+  const toggle = (id: number) => setTicked((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  async function save() {
+    setSaving(true); setErr('');
+    try {
+      const kpiIds = mode === 'auto'
+        ? null
+        : [...ticked].filter((id) => choosable.includes(id)).sort((a, b) => a - b);
+      const res = await fetch('/api/kpi/assignments', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ odooUserId, kpiIds }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) {
+        setErr(body?.error || res.statusText || `Request failed (${res.status})`);
+        return;
+      }
+      onSaved();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally { setSaving(false); }
+  }
+
+  return (
+    <div className="bg-white rounded-lg shadow-sm p-5 mb-4">
+      <h2 className="text-sm font-semibold text-ink">KPIs for {name}</h2>
+      <p className="text-xs text-ink-muted mt-1">
+        Applies in every branch this person appears in. A KPI left unticked still counts for the branch, but not on this person&apos;s card.
+      </p>
+
+      <div className="mt-4 space-y-2 text-sm text-ink">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input type="radio" name={`kpi-mode-${odooUserId}`} checked={mode === 'auto'}
+            onChange={() => setMode('auto')} disabled={saving} />
+          Automatic — from what they do in Odoo
+        </label>
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input type="radio" name={`kpi-mode-${odooUserId}`} checked={mode === 'custom'}
+            onChange={() => setMode('custom')} disabled={saving} />
+          Choose KPIs
+        </label>
+      </div>
+
+      {mode === 'custom' && (
+        <div className="mt-4">
+          <div className="flex items-center gap-3 text-xs">
+            <button type="button" disabled={saving}
+              onClick={() => setTicked(new Set(choosable))}
+              className="text-evs-green-dark hover:underline cursor-pointer disabled:opacity-50">Select all</button>
+            <span className="text-ink-muted">/</span>
+            <button type="button" disabled={saving}
+              onClick={() => setTicked(new Set())}
+              className="text-evs-green-dark hover:underline cursor-pointer disabled:opacity-50">Clear</button>
+          </div>
+          <div className="mt-3 space-y-4">
+            {groups.map(({ group, defs }) => (
+              <div key={group}>
+                <div className="text-xs font-semibold text-ink-muted uppercase tracking-wide">{group}</div>
+                <div className="mt-1.5 space-y-1">
+                  {defs.map((d) => (
+                    <label key={d.id} className="flex items-center gap-2 text-sm text-ink cursor-pointer">
+                      <input type="checkbox" checked={ticked.has(d.id)}
+                        onChange={() => toggle(d.id)} disabled={saving} />
+                      {d.name}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="mt-5 flex items-center gap-2">
+        <button type="button" onClick={save} disabled={saving}
+          className="px-4 py-1.5 bg-evs-green text-white text-sm font-bold rounded-md hover:bg-evs-green-dark transition-colors cursor-pointer disabled:opacity-50">
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" onClick={onCancel} disabled={saving}
+          className="text-xs font-semibold px-3 py-1.5 rounded border border-border text-ink-muted hover:border-evs-green hover:text-evs-green-dark transition-colors cursor-pointer disabled:opacity-50">
+          Cancel
+        </button>
+      </div>
+      {err && <p className="mt-2 text-xs text-danger">{err}</p>}
+      <p className="mt-2 text-xs text-ink-muted">Saving recalculates this week&apos;s KPIs, which can take a minute.</p>
+    </div>
+  );
+}
 
 export function KpiClient({ isAdmin }: { isAdmin: boolean }) {
   const weeks = recentWeekStarts();
@@ -308,6 +433,9 @@ export function KpiClient({ isAdmin }: { isAdmin: boolean }) {
   const [error, setError] = useState('');
   const [branch, setBranch] = useState<string | null>(null);
   const [sa, setSa] = useState<number | null>(null);
+  // Admin: the inline "Choose KPIs" panel on the person view.
+  const [choosing, setChoosing] = useState(false);
+  useEffect(() => { setChoosing(false); }, [sa, branch]);
 
   const load = useCallback(async (w: string, refresh = false) => {
     setLoading(true); setError(''); setTree(null);
@@ -631,9 +759,36 @@ export function KpiClient({ isAdmin }: { isAdmin: boolean }) {
                 <div>
                   <div className="text-lg font-bold text-ink">{saNode.name}</div>
                   <div className="text-xs text-ink-muted mt-0.5">{branchNode?.name} · {saNode.roCount} RO{saNode.roCount !== 1 ? 's' : ''} this week</div>
+                  {isAdmin && tree.enabledKpis && (() => {
+                    const chosen = tree.assignments?.[String(saNode.odooUserId)];
+                    return (
+                      <div className="text-xs text-ink-muted mt-0.5">
+                        {chosen ? `KPIs: Chosen by admin (${chosen.length})` : 'KPIs: Automatic (from Odoo)'}
+                      </div>
+                    );
+                  })()}
                 </div>
+                <span className="flex-1" />
+                {isAdmin && tree.enabledKpis && (
+                  <button onClick={() => setChoosing((v) => !v)}
+                    className="text-xs font-semibold px-3 py-1.5 rounded border border-border text-ink-muted hover:border-evs-green hover:text-evs-green-dark transition-colors cursor-pointer disabled:opacity-50">
+                    Choose KPIs
+                  </button>
+                )}
                 <span className={`text-3xl font-black tabular-nums ${band(saNode.achievement).text}`}>{fmtPct(saNode.achievement)}</span>
               </div>
+              {isAdmin && tree.enabledKpis && choosing && (
+                <KpiAssignPanel
+                  key={saNode.odooUserId}
+                  odooUserId={saNode.odooUserId}
+                  name={saNode.name}
+                  enabledKpis={tree.enabledKpis}
+                  saved={tree.assignments?.[String(saNode.odooUserId)]}
+                  currentIds={saNode.kpis.map((c) => c.id)}
+                  onCancel={() => setChoosing(false)}
+                  onSaved={() => { setChoosing(false); load(week, true); }}
+                />
+              )}
               <KpiGroups cells={saNode.kpis} deltaFor={() => null} expandable />
             </>
           )}

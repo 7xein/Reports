@@ -228,6 +228,8 @@ export function tabsForApi(pathname: string, method: string): readonly TabId[] |
     pathname === '/api/kpi/roster-suggestion' ||
     // Every currently failing KPI item, uncapped, as Excel (Admin → KPI Configuration).
     pathname === '/api/kpi/open-flags' ||
+    // Which KPIs each person carries (KPI page, admin only).
+    pathname === '/api/kpi/assignments' ||
     // Site → Odoo company links (Admin → Companies).
     pathname === '/api/companies' ||
     under(pathname, '/api/seed') ||
