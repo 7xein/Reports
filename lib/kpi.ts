@@ -1789,7 +1789,7 @@ export async function computeKpiEvaluations(
       // not decide when a car is finished — they are charged only when the
       // marker cannot be read.
       await loadAuthors(Object.values(deliveredAt.by));
-      let unpromised = 0, dayPromises = 0, noMarker = 0;
+      let unpromised = 0, dayPromises = 0;
       for (const r of repaired) {
         const rep = deliveredAt.at[r.id as number];
         if (rep == null) continue;                 // no repaired timestamp → not measurable
@@ -1814,12 +1814,10 @@ export async function computeKpiEvaluations(
         }
         // Nothing promised, so nothing can be late.
         if (due == null || !Number.isFinite(due)) { unpromised++; continue; }
-        const markedBy = authorPerformer(deliveredAt.by[r.id as number]);
-        if (!markedBy) noMarker++;
-        push(22, r, rep <= due, (r.name as string) || '', markedBy ?? roOpener(r));
-      }
-      if (noMarker) {
-        notes.push(`Ready by promised time could not identify who marked ${noMarker} repaired RO${noMarker === 1 ? '' : 's'} Repaired — the chatter author behind the transition is not an internal Odoo user, or could not be read. ${noMarker === 1 ? 'That verdict is' : 'Those verdicts are'} charged to whoever opened the repair order.`);
+        // Always whoever opened the repair order — the owner's rule: the advisor
+        // who created the job card made the promise, so the promise is theirs,
+        // whoever ticked the car Repaired.
+        push(22, r, rep <= due, (r.name as string) || '', roOpener(r));
       }
       if (unpromised) {
         notes.push(`Ready by promised time skipped ${unpromised} repaired RO${unpromised === 1 ? '' : 's'} with no scheduled delivery date — nothing was promised, so nothing can be late.`);
@@ -3819,7 +3817,7 @@ export async function computeKpiEvaluations(
     19: 'Measured from a purchase order being created to its Confirmation Date. Counted only for purchases that belong to a job card in the Orders tab: the order must carry a vehicle, and that vehicle must have a non-historical job card that was already open when the order was raised — the same test Parts placed uses, asked at creation instead of confirmation. That leaves out shop consumables and stationery, purchases for job cards moved to Historical, and purchases for vehicles with no open job. Cancelled requests are left out, and so are confirmed ones carrying no confirmation date, since there is nothing to measure to. Timed in calendar days, not business hours.',
     20: 'Measured from a purchase order\'s Confirmation Date to its Arrival date, judged against the whole job card\'s parts rather than this order\'s own lines — one job\'s parts routinely arrive across several orders, and the vehicle is only unblocked when the last of them is in. The job is matched through the vehicle: the newest non-historical job card that was already open when the order was confirmed — a job card already closed by then belongs to a different visit and cannot receive these parts. Orders with no such job card are skipped, and ones whose parts are complete but which carry no Arrival date are accepted as on time. Timed in calendar days, not business hours.',
     21: 'The share of this week\'s quotations the customer approved, meaning confirmed into a sale order. Counted from quotations created this week: Odoo records no reliable moment a quotation was sent, so creation stands in for sending. Only quotations attached to a job card in the Orders tab are counted — one whose repair orders have all been moved to Historical, or which has no repair order at all, is out of scope, which is what keeps counter parts sales and retail orders out of the rate. Drafts stay in the count on purpose — Send by Email is unused here, so an unapproved quotation sits in draft for good and dropping drafts would leave only the approved ones. In a week still running the newest quotations are simply undecided, so the figure reads low and settles upward as the week closes. Insurance jobs are exempt — the insurer decides those, not the customer. No time limit applies.',
-    22: 'A deadline, not a duration: did the RO reach Repaired by the scheduled delivery date promised to the customer. Repaired means the FIRST of the Repaired codes it reached that week (Labour Complete / QC Complete / Vehicle Ready) — the last of them failed a car finished at 16:00 on its promised day because Vehicle Ready was ticked the next morning. The promise is a wall-clock moment the customer was given, so it is compared raw — running it through working hours would move the promise itself. A promise whose Gulf clock reads exactly midnight is a promise for that whole day and falls due at 23:59 Gulf on it, so a car ready at any hour of its promised day is on time. ROs with no scheduled delivery date are skipped: nothing was promised, so nothing can be late.',
+    22: 'A deadline, not a duration: did the RO reach Repaired by the scheduled delivery date promised to the customer. Repaired means the FIRST of the Repaired codes it reached that week (Labour Complete / QC Complete / Vehicle Ready) — the last of them failed a car finished at 16:00 on its promised day because Vehicle Ready was ticked the next morning. The promise is a wall-clock moment the customer was given, so it is compared raw — running it through working hours would move the promise itself. A promise whose Gulf clock reads exactly midnight is a promise for that whole day and falls due at 23:59 Gulf on it, so a car ready at any hour of its promised day is on time. ROs with no scheduled delivery date are skipped: nothing was promised, so nothing can be late. Always charged to whoever created the repair order.',
     6: `Open ROs with parts still outstanding, detected from ${awaitingPartsMethod}. ${snapshotNote}`,
     // KPI 7 no longer shares `snapshotNote`: that string names the configured
     // ageing basis, and this KPI's clock is fixed on status_since by the owner's

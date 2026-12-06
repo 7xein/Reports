@@ -2004,7 +2004,7 @@ export type OwnershipBucketKey = typeof OWNERSHIP_ORDER[number];
  *    the RFQ, so it sits on raisesRfqs with KPI 18.
  */
 export const OWNERSHIP_BUCKET_KPIS: Record<OwnershipBucketKey, readonly number[]> = {
-  opensJobCards: [5, 8, 13],
+  opensJobCards: [5, 8, 13, 22],
   movesToInspection: [14, 15],
   writesQuotations: [12, 21],
   confirmsQuotations: [2, 3, 4],
@@ -2012,7 +2012,7 @@ export const OWNERSHIP_BUCKET_KPIS: Record<OwnershipBucketKey, readonly number[]
   confirmsPos: [19],
   receivesParts: [20],
   movesThroughQa: [16],
-  marksRepaired: [22],
+  marksRepaired: [],
   postsInvoices: [1, 11],
   uploadsFollowUp: [],
 };

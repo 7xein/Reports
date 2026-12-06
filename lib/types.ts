@@ -370,8 +370,8 @@ export const KPI_ROLE_LABELS: Record<KpiRole, string> = {
  * repair order".
  */
 export const ROLE_KPIS: Record<KpiRole, readonly number[]> = {
-  advisor:    [1, 2, 3, 4, 5, 8, 11, 12, 13, 21],
-  controller: [14, 15, 16, 22],
+  advisor:    [1, 2, 3, 4, 5, 8, 11, 12, 13, 21, 22],
+  controller: [14, 15, 16],
   parts:      [6, 18, 19, 20],
 };
 
